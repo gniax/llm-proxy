@@ -1,36 +1,42 @@
-# codex-proxy
+# llm-proxy
 
-OpenAI-compatible HTTP proxy for [Codex CLI](https://github.com/openai/codex), packaged with the [OpenClaw](https://github.com/openclaw) gateway.
-
-Point any OpenAI-compatible client at `http://localhost:3001/v1` — no cloud API key needed.
-
-## Architecture
+OpenAI-compatible HTTP proxy (ex `codex-proxy`). Routes each request to the first backend with quota left in its 5 h window:
 
 ```
-OpenClaw / any client  →  codex-proxy :3001  →  codex exec (CLI)
+client → llm-proxy :3001 → Antigravity (agy) → Codex CLI → Claude Code CLI → local LLM (llama.cpp / Ollama)
 ```
 
-## Setup
+- Quota messages returned as normal completions (`You've hit your session limit · resets 3pm`, `usage limit reached|<epoch>`, `RESOURCE_EXHAUSTED`…) → treated as errors, backend parked until reset, retried on next backend.
+- 3 consecutive non-quota failures → backend parked 2 min.
+- State persisted in `~/.local/state/llm-proxy/state.json`.
+
+## API
+
+| Route | Notes |
+|---|---|
+| `POST /v1/chat/completions` | `response_format` `json_object` / `json_schema` → output validated as JSON, else next backend. `stream: true` → single-chunk SSE. |
+| `GET /v1/models` | `auto` + backend ids |
+| `GET /health` | quota state per backend, no auth |
+
+- Backend that answered: header `X-LLM-Backend` + `model` field (`codex:default`, `local:qwen2.5-3b-instruct`…).
+- Force a backend first: header `X-LLM-Backend: claude` or `model: "claude"`. Other model names ignored.
+- Auth: `LLM_PROXY_TOKEN` set → `Authorization: Bearer <token>` required from non-loopback clients (Docker via `host.docker.internal`). Loopback exempt unless `LLM_PROXY_TOKEN_LOOPBACK=1`.
+
+## Install (systemd user)
 
 ```bash
-cp .env.example .env
-# Edit .env
-docker compose up -d
+mkdir -p ~/.config/llm-proxy && cp .env.example ~/.config/llm-proxy/env && chmod 600 ~/.config/llm-proxy/env
+cp systemd/*.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now llm-local llm-proxy
+loginctl enable-linger "$USER"
 ```
 
-## Configuration
+Local model: [llama.cpp release](https://github.com/ggml-org/llama.cpp/releases) `llama-server` + any instruct GGUF (default Qwen2.5-3B Q4_K_M).
 
-Everything lives in a single `.env` file — see `.env.example` for all variables with descriptions.
-
-To run `codex-proxy` as a systemd user service instead of Docker:
+## Test
 
 ```bash
-cp codex-proxy/codex-proxy.service ~/.config/systemd/user/
-systemctl --user enable --now codex-proxy
+npm test
+curl -s localhost:3001/health | jq
 ```
-
-The service file uses `%h` for the home directory — no hardcoded paths.
-
-## Interactive approvals (optional)
-
-Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_APPROVAL_CHAT_ID` to receive inline Telegram buttons when Codex requests a shell action. Auto-denied after 2 minutes.

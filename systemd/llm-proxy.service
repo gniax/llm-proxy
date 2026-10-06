@@ -1,0 +1,16 @@
+[Unit]
+Description=llm-proxy — OpenAI-compatible router (Antigravity → Codex → Claude → local)
+After=network-online.target llm-local.service
+Wants=llm-local.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projects/llm-proxy
+EnvironmentFile=-%h/.config/llm-proxy/env
+Environment=PATH=%h/.local/bin:%h/.nvm/versions/node/v20.20.2/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env node %h/projects/llm-proxy/server.js
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

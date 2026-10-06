@@ -1,4 +1,5 @@
 .env
-data/
-codex-proxy/proxy.env
+*.env
+!.env.example
 node_modules/
+*.log

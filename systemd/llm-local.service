@@ -1,0 +1,14 @@
+[Unit]
+Description=llm-proxy local fallback model (llama.cpp server)
+After=network.target
+
+[Service]
+Type=simple
+EnvironmentFile=-%h/.config/llm-proxy/env
+ExecStart=/bin/sh -c 'exec "$LLAMA_SERVER_BIN" -m "$LOCAL_MODEL_PATH" --host 127.0.0.1 --port 11435 -c 8192 -t 4 --alias "$LOCAL_MODEL"'
+Restart=always
+RestartSec=10
+Nice=10
+
+[Install]
+WantedBy=default.target
