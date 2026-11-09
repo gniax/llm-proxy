@@ -93,9 +93,12 @@ function buildPrompt(messages, responseFormat) {
 
 function preferredOrder(req, body) {
   const forced = String(req.headers['x-llm-backend'] || body.model || '').toLowerCase().split(/[:/]/)[0];
-  const list = [...backends];
+  let list = [...backends];
   const idx = list.findIndex((b) => b.id === forced);
   if (idx > 0) list.unshift(...list.splice(idx, 1));
+  // Opt-in allow-list for one request ("claude,antigravity"): other backends are never called.
+  const only = String(req.headers['x-llm-only'] || '').toLowerCase().split(',').map((x) => x.trim()).filter(Boolean);
+  if (only.length) list = list.filter((b) => only.includes(b.id));
   return list;
 }
 

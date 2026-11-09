@@ -20,6 +20,7 @@ client → llm-proxy :3001 → Antigravity (agy) → Codex CLI → Claude Code C
 
 - Backend that answered: header `X-LLM-Backend` + `model` field (`codex:default`, `local:qwen2.5-3b-instruct`…).
 - Force a backend first: header `X-LLM-Backend: claude` or `model: "claude"`. Other model names ignored.
+- Restrict one request to some backends: header `X-LLM-Only: claude,antigravity` (the others are never called; global order unchanged).
 - Auth: `LLM_PROXY_TOKEN` set → `Authorization: Bearer <token>` required from non-loopback clients (Docker via `host.docker.internal`). Loopback exempt unless `LLM_PROXY_TOKEN_LOOPBACK=1`.
 
 ## Install (systemd user)
