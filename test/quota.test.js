@@ -16,6 +16,13 @@ test('detects quota messages returned as completions', () => {
   assert.ok(!isQuotaMessage(`Explication du rate limit reached côté API. ${'x'.repeat(800)}`));
 });
 
+test('an answer that talks about quotas is not a quota message', () => {
+  assert.ok(!isQuotaMessage('{"suggestion":"Gère les nouveaux codes 404 et 429 côté UI"}'));
+  assert.ok(!isQuotaMessage('{"suggestion":"Check why the limit reached banner stays"}'));
+  assert.ok(!isQuotaMessage('Ajoute un test pour le code 429.'));
+  assert.ok(isQuotaMessage('HTTP 429', { strict: false }));
+});
+
 test('parses clock resets', () => {
   const at = new Date(parseResetAt("You've hit your session limit · resets 3pm", NOW));
   assert.strictEqual(at.getHours(), 15);

@@ -22,8 +22,37 @@ const STATE_FILE = process.env.LLM_PROXY_STATE || path.join(os.homedir(), '.loca
 const FAILURE_THRESHOLD = 3;
 const FAILURE_COOLDOWN_MS = 2 * 60 * 1000;
 
+const HOUR_MS = 60 * 60 * 1000;
+// Automatic calls allowed per rolling hour on each subscription; past it the next backend answers.
+// A request that names its backend (X-LLM-Backend, X-LLM-Only, model) is never held back.
+const HOURLY_LIMITS = parseLimits(process.env.BACKEND_HOURLY_LIMITS || 'claude:150,antigravity:250,codex:30');
+
+// Small background work (X-LLM-Tier: mini) never reaches a full-size model: a small Claude model, then the local one.
+const MINI_BACKENDS = ['claude', 'local'];
+// Requests holding one of these texts are refused before any model runs ("|" between texts).
+const BLOCKED_TEXTS = String(process.env.BLOCKED_TEXTS || '').split('|').map((x) => x.trim()).filter(Boolean);
+
 const backends = configuredBackends();
 const state = loadState();
+
+function parseLimits(value) {
+  return Object.fromEntries(String(value).split(',').map((part) => part.split(':').map((x) => x.trim()))
+    .filter(([id, max]) => id && Number(max) > 0).map(([id, max]) => [id, Number(max)]));
+}
+
+function lastHour(s, now = Date.now()) {
+  return s.requests.filter((t) => now - t < HOUR_MS).length;
+}
+
+// Who asked during the last hour, for /health: X-LLM-Client, or the user agent.
+const callers = [];
+function noteCaller(req) {
+  const now = Date.now();
+  const name = String(req.headers['x-llm-client'] || req.headers['user-agent'] || 'unknown').replace(/[^\w ./:-]/g, '').slice(0, 60);
+  callers.push({ name, at: now });
+  while (callers.length && now - callers[0].at > HOUR_MS) callers.shift();
+  return name;
+}
 
 function loadState() {
   let saved = {};
@@ -62,9 +91,16 @@ function availability(id, now = Date.now()) {
 // ─── concurrency gate ──────────────────────────────────────────────────────
 let active = 0;
 const queue = [];
-function acquire() {
-  if (active < MAX_CONCURRENCY) { active++; return Promise.resolve(); }
-  return new Promise((resolve) => queue.push(resolve));
+// Resolves to false when the caller hung up while waiting: its request must not reach a subscription.
+function acquire(signal) {
+  if (signal.aborted) return Promise.resolve(false);
+  if (active < MAX_CONCURRENCY) { active++; return Promise.resolve(true); }
+  return new Promise((resolve) => {
+    const enter = () => { signal.removeEventListener('abort', leave); resolve(true); };
+    const leave = () => { queue.splice(queue.indexOf(enter), 1); resolve(false); };
+    signal.addEventListener('abort', leave, { once: true });
+    queue.push(enter);
+  });
 }
 function release() {
   const next = queue.shift();
@@ -91,6 +127,10 @@ function buildPrompt(messages, responseFormat) {
   return parts.join('\n\n');
 }
 
+function isMini(req) {
+  return String(req.headers['x-llm-tier'] || '').toLowerCase() === 'mini';
+}
+
 function preferredOrder(req, body) {
   const forced = String(req.headers['x-llm-backend'] || body.model || '').toLowerCase().split(/[:/]/)[0];
   let list = [...backends];
@@ -99,17 +139,25 @@ function preferredOrder(req, body) {
   // Opt-in allow-list for one request ("claude,antigravity"): other backends are never called.
   const only = String(req.headers['x-llm-only'] || '').toLowerCase().split(',').map((x) => x.trim()).filter(Boolean);
   if (only.length) list = list.filter((b) => only.includes(b.id));
+  if (isMini(req)) list = list.filter((b) => MINI_BACKENDS.includes(b.id));
   return list;
 }
 
-async function complete(req, body) {
+function choseBackend(req, body) {
+  const forced = String(req.headers['x-llm-backend'] || body.model || '').toLowerCase().split(/[:/]/)[0];
+  return backends.some((b) => b.id === forced) || Boolean(String(req.headers['x-llm-only'] || '').trim());
+}
+
+async function complete(req, body, { signal, caller }) {
   const messages = Array.isArray(body.messages) ? body.messages : [];
   if (!messages.length) throw Object.assign(new Error('messages is required'), { status: 400 });
   const responseFormat = body.response_format;
   const json = wantsJson(responseFormat);
   const prompt = buildPrompt(messages, responseFormat);
-  const opts = { messages, responseFormat, maxTokens: body.max_tokens || body.max_completion_tokens, temperature: body.temperature };
+  const opts = { messages, responseFormat, maxTokens: body.max_tokens || body.max_completion_tokens, temperature: body.temperature, signal, mini: isMini(req) };
   const errors = [];
+  const chosen = choseBackend(req, body);
+  if (BLOCKED_TEXTS.some((text) => prompt.includes(text))) throw Object.assign(new Error(`blocked by BLOCKED_TEXTS for ${caller}`), { status: 403 });
 
   for (const backend of preferredOrder(req, body)) {
     const s = state[backend.id];
@@ -117,6 +165,10 @@ async function complete(req, body) {
     const avail = availability(backend.id, now);
     if (!avail.ok) { errors.push(`${backend.id}: skipped (${avail.why})`); continue; }
     pruneWindow(s, now);
+    if (!chosen && HOURLY_LIMITS[backend.id] && lastHour(s, now) >= HOURLY_LIMITS[backend.id]) {
+      errors.push(`${backend.id}: skipped (hourly limit)`);
+      continue;
+    }
     s.requests.push(now);
     const started = Date.now();
     try {
@@ -130,9 +182,10 @@ async function complete(req, body) {
       }
       Object.assign(s, { failures: 0, cooldownUntil: 0, lastOkAt: new Date().toISOString(), exhaustedUntil: 0, reason: null });
       saveState();
-      log(`${backend.id} ok in ${Date.now() - started} ms (${text.length} chars)`);
+      log(`${backend.id} ok in ${Date.now() - started} ms (${text.length} chars) for ${caller}`);
       return { backend, text, usage: result.usage };
     } catch (err) {
+      if (signal.aborted) throw Object.assign(new Error(`${caller} hung up, ${backend.id} stopped`), { status: 499 });
       s.lastError = { at: new Date().toISOString(), message: err.message.slice(0, 300) };
       if (err instanceof QuotaError) {
         s.exhaustedUntil = err.resetAt;
@@ -193,6 +246,7 @@ function health() {
     order: backends.map((b) => b.id),
     active,
     queued: queue.length,
+    callersLastHour: callers.filter((c) => now - c.at < HOUR_MS).reduce((all, c) => ({ ...all, [c.name]: (all[c.name] || 0) + 1 }), {}),
     backends: backends.map((b) => {
       const s = state[b.id];
       pruneWindow(s, now);
@@ -205,6 +259,8 @@ function health() {
         exhaustedUntil: s.exhaustedUntil > now ? new Date(s.exhaustedUntil).toISOString() : null,
         quotaMessage: s.exhaustedUntil > now ? s.reason : null,
         requestsLast5h: s.requests.length,
+        requestsLastHour: lastHour(s, now),
+        hourlyLimit: HOURLY_LIMITS[b.id] || null,
         lastOkAt: s.lastOkAt,
         lastError: s.lastError,
       };
@@ -247,10 +303,13 @@ const server = http.createServer(async (req, res) => {
     } catch (err) {
       return send(res, err.status || 400, { error: { message: err.status ? err.message : 'invalid JSON body', type: 'invalid_request_error' } });
     }
-    await acquire();
+    const gone = new AbortController();
+    res.on('close', () => { if (!res.writableFinished) gone.abort(); });
+    const caller = noteCaller(req);
+    if (!await acquire(gone.signal)) return log(`dropped: ${caller} hung up while queued`);
     let result;
     try {
-      result = await complete(req, body);
+      result = await complete(req, body, { signal: gone.signal, caller });
     } catch (err) {
       log(`request failed: ${err.message}`);
       return send(res, err.status || 500, { error: { message: err.message, type: err.status === 503 ? 'backends_unavailable' : 'server_error' } });
