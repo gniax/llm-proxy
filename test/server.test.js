@@ -26,11 +26,10 @@ async function startProxy(t, env = {}) {
   t.after(() => { proc.kill(); fs.rmSync(dir, { recursive: true, force: true }); });
   await new Promise((resolve) => proc.stdout.once('data', resolve));
   const base = `http://127.0.0.1:${port}`;
+  const reply = async (content, { headers = {}, signal } = {}) => (await fetch(`${base}/v1/chat/completions`, { method: 'POST', headers, signal, body: JSON.stringify({ messages: [{ role: 'user', content }] }) })).json();
   return {
-    ask: async (content, { headers = {}, signal } = {}) => {
-      const res = await fetch(`${base}/v1/chat/completions`, { method: 'POST', headers, signal, body: JSON.stringify({ messages: [{ role: 'user', content }] }) });
-      return (await res.json()).backend;
-    },
+    ask: async (content, options) => (await reply(content, options)).backend,
+    reply,
     health: async () => (await fetch(`${base}/health`)).json(),
     calls: () => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n') : []),
   };
@@ -95,4 +94,27 @@ test('X-LLM-Tools: web runs only Claude, with the web search and page reading to
   assert.strictEqual(lines.length, 2);
   assert.strictEqual(await proxy.ask('plain again', { headers: { 'x-llm-backend': 'claude' } }), 'claude');
   assert.match(fs.readFileSync(args, 'utf8').trim().split('\n')[2], /\|--tools\|\|--model\|/);
+});
+
+function fakeClaude(t, answer) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'llm-proxy-stop-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'claude');
+  fs.writeFileSync(file, `#!/bin/sh\ncat > /dev/null\necho '${JSON.stringify(answer)}'\n`, { mode: 0o755 });
+  return file;
+}
+
+test('refusals go to the next backend and never park claude', async (t) => {
+  const proxy = await startProxy(t, { CLAUDE_BIN: fakeClaude(t, { result: 'partial', stop_reason: 'refusal' }) });
+  for (const n of [1, 2, 3, 4]) assert.strictEqual(await proxy.ask(String(n)), 'codex');
+  const claude = (await proxy.health()).backends[0];
+  assert.strictEqual(claude.available, true);
+  assert.match(claude.lastError.message, /refused/);
+});
+
+test('an answer cut off by the output limit says so', async (t) => {
+  const cut = await startProxy(t, { CLAUDE_BIN: fakeClaude(t, { result: 'half an ans', stop_reason: 'max_tokens' }) });
+  assert.strictEqual((await cut.reply('1')).choices[0].finish_reason, 'length');
+  const whole = await startProxy(t, { CLAUDE_BIN: fakeClaude(t, { result: 'done', stop_reason: 'end_turn' }) });
+  assert.strictEqual((await whole.reply('1')).choices[0].finish_reason, 'stop');
 });

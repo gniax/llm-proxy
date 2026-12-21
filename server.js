@@ -5,7 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { configuredBackends } = require('./lib/backends');
+const { configuredBackends, RefusalError } = require('./lib/backends');
 const { extractJson, jsonInstruction, wantsJson } = require('./lib/json');
 const { QuotaError } = require('./lib/quota');
 const pkg = require('./package.json');
@@ -194,7 +194,7 @@ async function complete(req, body, { signal, caller }) {
       Object.assign(s, { failures: 0, cooldownUntil: 0, lastOkAt: new Date().toISOString(), exhaustedUntil: 0, reason: null });
       saveState();
       log(`${backend.id} ok in ${Date.now() - started} ms (${text.length} chars) for ${caller}`);
-      return { backend, text, usage: result.usage };
+      return { backend, text, usage: result.usage, finishReason: result.finishReason || 'stop' };
     } catch (err) {
       if (signal.aborted) throw Object.assign(new Error(`${caller} hung up, ${backend.id} stopped`), { status: 499 });
       s.lastError = { at: new Date().toISOString(), message: err.message.slice(0, 300) };
@@ -202,6 +202,8 @@ async function complete(req, body, { signal, caller }) {
         s.exhaustedUntil = err.resetAt;
         s.reason = err.message;
         log(`${backend.id} quota exhausted until ${new Date(err.resetAt).toISOString()}: ${err.message}`);
+      } else if (err instanceof RefusalError) {
+        log(`${err.message} from ${caller}`);
       } else if (++s.failures >= FAILURE_THRESHOLD) {
         s.cooldownUntil = Date.now() + FAILURE_COOLDOWN_MS;
         log(`${backend.id} failed ${s.failures}x, cooldown: ${err.message}`);
@@ -279,7 +281,7 @@ function health() {
   };
 }
 
-function completionPayload({ backend, text, usage }) {
+function completionPayload({ backend, text, usage, finishReason }) {
   const promptTokens = usage?.prompt_tokens || 0;
   const completionTokens = usage?.completion_tokens || 0;
   return {
@@ -288,7 +290,7 @@ function completionPayload({ backend, text, usage }) {
     created: Math.floor(Date.now() / 1000),
     model: `${backend.id}:${backend.model()}`,
     backend: backend.id,
-    choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }],
+    choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: finishReason }],
     usage: { prompt_tokens: promptTokens, completion_tokens: completionTokens, total_tokens: promptTokens + completionTokens },
   };
 }
@@ -333,7 +335,7 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', ...headers });
       const base = { id: payload.id, object: 'chat.completion.chunk', created: payload.created, model: payload.model };
       res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { role: 'assistant', content: result.text }, finish_reason: null }] })}\n\n`);
-      res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: {}, finish_reason: result.finishReason }] })}\n\n`);
       res.write('data: [DONE]\n\n');
       return res.end();
     }
