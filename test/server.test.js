@@ -118,3 +118,11 @@ test('an answer cut off by the output limit says so', async (t) => {
   const whole = await startProxy(t, { CLAUDE_BIN: fakeClaude(t, { result: 'done', stop_reason: 'end_turn' }) });
   assert.strictEqual((await whole.reply('1')).choices[0].finish_reason, 'stop');
 });
+
+test('the answer names the model that ran and counts cached input', async (t) => {
+  const proxy = await startProxy(t, { CLAUDE_BIN: fakeClaude(t, { result: 'ok', usage: { input_tokens: 2, cache_creation_input_tokens: 30, cache_read_input_tokens: 400, output_tokens: 5 } }) });
+  const small = await proxy.reply('1', { headers: { 'x-llm-tier': 'mini' } });
+  assert.strictEqual(small.model, 'claude:haiku');
+  assert.deepStrictEqual(small.usage, { prompt_tokens: 432, completion_tokens: 5, total_tokens: 437 });
+  assert.strictEqual((await proxy.reply('2')).model, 'claude:sonnet');
+});

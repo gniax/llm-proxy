@@ -194,7 +194,7 @@ async function complete(req, body, { signal, caller }) {
       Object.assign(s, { failures: 0, cooldownUntil: 0, lastOkAt: new Date().toISOString(), exhaustedUntil: 0, reason: null });
       saveState();
       log(`${backend.id} ok in ${Date.now() - started} ms (${text.length} chars) for ${caller}`);
-      return { backend, text, usage: result.usage, finishReason: result.finishReason || 'stop' };
+      return { backend, model: backend.model(opts), text, usage: result.usage, finishReason: result.finishReason || 'stop' };
     } catch (err) {
       if (signal.aborted) throw Object.assign(new Error(`${caller} hung up, ${backend.id} stopped`), { status: 499 });
       s.lastError = { at: new Date().toISOString(), message: err.message.slice(0, 300) };
@@ -281,14 +281,14 @@ function health() {
   };
 }
 
-function completionPayload({ backend, text, usage, finishReason }) {
+function completionPayload({ backend, model, text, usage, finishReason }) {
   const promptTokens = usage?.prompt_tokens || 0;
   const completionTokens = usage?.completion_tokens || 0;
   return {
     id: `chatcmpl-${crypto.randomUUID()}`,
     object: 'chat.completion',
     created: Math.floor(Date.now() / 1000),
-    model: `${backend.id}:${backend.model()}`,
+    model: `${backend.id}:${model}`,
     backend: backend.id,
     choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: finishReason }],
     usage: { prompt_tokens: promptTokens, completion_tokens: completionTokens, total_tokens: promptTokens + completionTokens },
