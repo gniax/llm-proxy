@@ -78,3 +78,20 @@ test('a blocked text is refused before any model runs', async (t) => {
   assert.deepStrictEqual(proxy.calls(), []);
   assert.strictEqual(await proxy.ask('hello'), 'claude');
 });
+
+test('X-LLM-Tools: web runs only Claude, with the web search and page reading tools and nothing else', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'llm-proxy-web-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const args = path.join(dir, 'args.log');
+  const claude = path.join(dir, 'claude');
+  fs.writeFileSync(claude, `#!/bin/sh\ninput=$(cat)\nprintf '%s|' "$@" >> "${args}"\necho >> "${args}"\ncase "$input" in *"chercher sur le web"*) echo web-prompt >> "${args}";; esac\necho '{"result":"from claude"}'\n`, { mode: 0o755 });
+  const proxy = await startProxy(t, { CLAUDE_BIN: claude, LLM_BACKENDS: 'codex,claude' });
+  assert.strictEqual(await proxy.ask('plain'), 'codex');
+  assert.strictEqual(await proxy.ask('search', { headers: { 'x-llm-tools': 'web' } }), 'claude');
+  const lines = fs.readFileSync(args, 'utf8').trim().split('\n');
+  assert.match(lines[0], /\|--tools\|WebSearch,WebFetch\|--allowedTools\|WebSearch,WebFetch\|/);
+  assert.strictEqual(lines[1], 'web-prompt');
+  assert.strictEqual(lines.length, 2);
+  assert.strictEqual(await proxy.ask('plain again', { headers: { 'x-llm-backend': 'claude' } }), 'claude');
+  assert.match(fs.readFileSync(args, 'utf8').trim().split('\n')[2], /\|--tools\|\|--model\|/);
+});
