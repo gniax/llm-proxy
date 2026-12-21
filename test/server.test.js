@@ -126,3 +126,13 @@ test('the answer names the model that ran and counts cached input', async (t) =>
   assert.deepStrictEqual(small.usage, { prompt_tokens: 432, completion_tokens: 5, total_tokens: 437 });
   assert.strictEqual((await proxy.reply('2')).model, 'claude:sonnet');
 });
+
+test('CLAUDE_BACKEND_EFFORT reaches the claude command, and nothing is sent without it', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'llm-proxy-effort-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const claude = path.join(dir, 'claude');
+  fs.writeFileSync(claude, '#!/bin/sh\ncat > /dev/null\nprintf \'{"result":"%s"}\' "$(echo "$*" | grep -o "effort [a-z]*")."\n', { mode: 0o755 });
+  const text = async (env) => (await (await startProxy(t, { CLAUDE_BIN: claude, ...env })).reply('1')).choices[0].message.content;
+  assert.strictEqual(await text({ CLAUDE_BACKEND_EFFORT: 'low' }), 'effort low.');
+  assert.strictEqual(await text({}), '.');
+});

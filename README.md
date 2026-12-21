@@ -23,6 +23,7 @@ client → llm-proxy :3001 → Antigravity (agy) → Codex CLI → Claude Code C
 - Restrict one request to some backends: header `X-LLM-Only: claude,antigravity` (the others are never called; global order unchanged).
 - Web search: header `X-LLM-Tools: web` runs only the Claude backend, with `WebSearch` and `WebFetch` and no other tool, `WEB_TIMEOUT_MS` (default 300000).
 - Small background work: header `X-LLM-Tier: mini` (small Claude model `CLAUDE_MINI_MODEL`, then local; never Codex or Antigravity).
+- `CLAUDE_BACKEND_EFFORT=low|medium|high|xhigh|max`: effort of the Claude backend; unset, the CLI's own default.
 - Name the caller: header `X-LLM-Client: app/feature`, counted per hour in `/health` (`callersLastHour`) and written in the log.
 - `BACKEND_HOURLY_LIMITS=claude:150,antigravity:250,codex:30`: automatic calls per rolling hour; past it the next backend answers. A request that names its backend is not held back.
 - `BLOCKED_TEXTS=text one|text two`: refuse requests holding one of these texts (403), to stop a runaway caller.
