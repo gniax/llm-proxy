@@ -37,6 +37,7 @@ async function startProxy(t, env = {}) {
 
 test('past its hourly limit a subscription hands over, except when the caller named it', async (t) => {
   const proxy = await startProxy(t, { BACKEND_HOURLY_LIMITS: 'claude:2,codex:1' });
+  assert.strictEqual((await proxy.health()).backends[0].hourlyFreeAt, null);
   assert.strictEqual(await proxy.ask('1'), 'claude');
   assert.strictEqual(await proxy.ask('2'), 'claude');
   assert.strictEqual(await proxy.ask('3'), 'codex');
@@ -45,6 +46,8 @@ test('past its hourly limit a subscription hands over, except when the caller na
   const health = await proxy.health();
   assert.strictEqual(health.backends[0].requestsLastHour, 2);
   assert.strictEqual(health.backends[0].hourlyLimit, 2);
+  const wait = Date.parse(health.backends[0].hourlyFreeAt) - Date.now();
+  assert.ok(wait > 59 * 60_000 && wait <= 60 * 60_000, `free again ${wait} ms from now`);
 });
 
 test('a caller that hangs up stops its run, and its queued requests never start', async (t) => {
