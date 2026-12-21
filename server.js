@@ -29,6 +29,8 @@ const HOURLY_LIMITS = parseLimits(process.env.BACKEND_HOURLY_LIMITS || 'claude:1
 
 // Small background work (X-LLM-Tier: mini) never reaches a full-size model: a small Claude model, then the local one.
 const MINI_BACKENDS = ['claude', 'local'];
+// X-LLM-Tools: web: backends that can search the web with read-only tools.
+const WEB_BACKENDS = ['claude'];
 // Requests holding one of these texts are refused before any model runs ("|" between texts).
 const BLOCKED_TEXTS = String(process.env.BLOCKED_TEXTS || '').split('|').map((x) => x.trim()).filter(Boolean);
 
@@ -113,11 +115,13 @@ function contentText(content) {
   return content == null ? '' : String(content);
 }
 
-function buildPrompt(messages, responseFormat) {
+function buildPrompt(messages, responseFormat, { web = false } = {}) {
   const system = messages.filter((m) => m.role === 'system' || m.role === 'developer').map((m) => contentText(m.content)).join('\n\n');
   const convo = messages.filter((m) => m.role !== 'system' && m.role !== 'developer');
   const parts = [
-    'Tu réponds comme un modèle de complétion appelé via API : ne lance aucun outil, ne lis ni n\'écris aucun fichier, réponds directement au dernier message utilisateur.',
+    web
+      ? 'Tu réponds comme un modèle de complétion appelé via API : tu peux seulement chercher sur le web et lire des pages publiques, aucun autre outil, ne lis ni n\'écris aucun fichier, réponds directement au dernier message utilisateur.'
+      : 'Tu réponds comme un modèle de complétion appelé via API : ne lance aucun outil, ne lis ni n\'écris aucun fichier, réponds directement au dernier message utilisateur.',
   ];
   if (system) parts.push(`[SYSTEM]\n${system}`);
   if (convo.length === 1) parts.push(contentText(convo[0].content));
@@ -125,6 +129,11 @@ function buildPrompt(messages, responseFormat) {
   const instruction = jsonInstruction(responseFormat);
   if (instruction) parts.push(instruction);
   return parts.join('\n\n');
+}
+
+// X-LLM-Tools: web lets the model search the web and read public pages, nothing else; only Claude offers it here.
+function isWeb(req) {
+  return String(req.headers['x-llm-tools'] || '').toLowerCase() === 'web';
 }
 
 function isMini(req) {
@@ -140,6 +149,7 @@ function preferredOrder(req, body) {
   const only = String(req.headers['x-llm-only'] || '').toLowerCase().split(',').map((x) => x.trim()).filter(Boolean);
   if (only.length) list = list.filter((b) => only.includes(b.id));
   if (isMini(req)) list = list.filter((b) => MINI_BACKENDS.includes(b.id));
+  if (isWeb(req)) list = list.filter((b) => WEB_BACKENDS.includes(b.id));
   return list;
 }
 
@@ -153,8 +163,9 @@ async function complete(req, body, { signal, caller }) {
   if (!messages.length) throw Object.assign(new Error('messages is required'), { status: 400 });
   const responseFormat = body.response_format;
   const json = wantsJson(responseFormat);
-  const prompt = buildPrompt(messages, responseFormat);
-  const opts = { messages, responseFormat, maxTokens: body.max_tokens || body.max_completion_tokens, temperature: body.temperature, signal, mini: isMini(req) };
+  const web = isWeb(req);
+  const prompt = buildPrompt(messages, responseFormat, { web });
+  const opts = { messages, responseFormat, maxTokens: body.max_tokens || body.max_completion_tokens, temperature: body.temperature, signal, mini: isMini(req), web };
   const errors = [];
   const chosen = choseBackend(req, body);
   if (BLOCKED_TEXTS.some((text) => prompt.includes(text))) throw Object.assign(new Error(`blocked by BLOCKED_TEXTS for ${caller}`), { status: 403 });
