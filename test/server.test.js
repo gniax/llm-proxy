@@ -90,6 +90,7 @@ test('X-LLM-Tools: web runs only Claude, with the web search and page reading to
   assert.strictEqual(await proxy.ask('search', { headers: { 'x-llm-tools': 'web' } }), 'claude');
   const lines = fs.readFileSync(args, 'utf8').trim().split('\n');
   assert.match(lines[0], /\|--tools\|WebSearch,WebFetch\|--allowedTools\|WebSearch,WebFetch\|/);
+  assert.match(lines[0], /\|--setting-sources\|project\|--strict-mcp-config\|--disable-slash-commands\|/);
   assert.strictEqual(lines[1], 'web-prompt');
   assert.strictEqual(lines.length, 2);
   assert.strictEqual(await proxy.ask('plain again', { headers: { 'x-llm-backend': 'claude' } }), 'claude');
