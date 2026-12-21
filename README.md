@@ -16,7 +16,7 @@ client → llm-proxy :3001 → Antigravity (agy) → Codex CLI → Claude Code C
 |---|---|
 | `POST /v1/chat/completions` | `response_format` `json_object` / `json_schema` → output validated as JSON, else next backend. `stream: true` → single-chunk SSE. |
 | `GET /v1/models` | `auto` + backend ids |
-| `GET /health` | quota state per backend, no auth |
+| `GET /health` | quota state per backend, no auth; `hourlyFreeAt` is when a backend held back by its hourly limit answers again |
 
 - Backend that answered: header `X-LLM-Backend` + `model` field (`codex:default`, `local:qwen2.5-3b-instruct`…).
 - Force a backend first: header `X-LLM-Backend: claude` or `model: "claude"`. Other model names ignored.

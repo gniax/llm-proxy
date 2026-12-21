@@ -46,6 +46,13 @@ function lastHour(s, now = Date.now()) {
   return s.requests.filter((t) => now - t < HOUR_MS).length;
 }
 
+// When a backend held back by its hourly limit answers again: the request that must leave the window first. null = not held back.
+function hourlyFreeAt(id, s, now) {
+  const recent = s.requests.filter((t) => now - t < HOUR_MS).sort((a, b) => a - b);
+  const limit = HOURLY_LIMITS[id];
+  return limit && recent.length >= limit ? new Date(recent[recent.length - limit] + HOUR_MS).toISOString() : null;
+}
+
 // Who asked during the last hour, for /health: X-LLM-Client, or the user agent.
 const callers = [];
 function noteCaller(req) {
@@ -272,6 +279,7 @@ function health() {
         requestsLast5h: s.requests.length,
         requestsLastHour: lastHour(s, now),
         hourlyLimit: HOURLY_LIMITS[b.id] || null,
+        hourlyFreeAt: hourlyFreeAt(b.id, s, now),
         lastOkAt: s.lastOkAt,
         lastError: s.lastError,
       };
