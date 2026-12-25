@@ -21,10 +21,11 @@ client → llm-proxy :3001 → Antigravity (agy) → Codex CLI → Claude Code C
 - Backend that answered: header `X-LLM-Backend` + `model` field (`codex:default`, `local:qwen2.5-3b-instruct`…).
 - Force a backend first: header `X-LLM-Backend: claude` or `model: "claude"`. Other model names ignored.
 - Restrict one request to some backends: header `X-LLM-Only: claude,antigravity` (the others are never called; global order unchanged).
-- Web search: header `X-LLM-Tools: web` runs only the Claude backend, with `WebSearch` and `WebFetch` and no other tool, `WEB_TIMEOUT_MS` (default 300000).
+- Web search: header `X-LLM-Tools: web` runs the Claude backend, with `WebSearch` and `WebFetch` and no other tool, `WEB_TIMEOUT_MS` (default 300000).
   - Claude reads pages from this machine, so it runs behind an internal relay: every name is resolved there, local, private and reserved addresses are refused (IPv4 and IPv6, this network's own IPv6 included), only ports 80 and 443 are opened, and each redirect is checked again. No relay, no page: there is no direct way out.
   - Settings files, hooks and MCP servers of the account are not loaded for these calls.
-- Codex runs without a shell, files, images, web, sub-agents or personal settings: an empty home with a link to its sign-in, and a restricted model catalog (`~/.local/state/llm-proxy/codex-lock`). Model: `CODEX_MODEL`, then `model` of `~/.codex/config.toml`, then the first listed.
+- Web search with Codex: only when the request names it, for example `X-LLM-Backend: codex` with `X-LLM-Only: codex,claude` (Claude answers when Codex cannot). Search runs at OpenAI, never from this machine. Codex has `CODEX_WEB_TIMEOUT_MS` (default 120000), its check included, so that Claude still has time. `CODEX_WEB_MODEL` and `CODEX_WEB_EFFORT` choose another model or effort than ordinary calls. `/health` says `web: true` for the backends that can search.
+- Codex runs without a shell, files, images, sub-agents or personal settings: an empty home with a link to its sign-in, and a restricted model catalog (`~/.local/state/llm-proxy/codex-lock`). Model: `CODEX_MODEL`, then `model` of `~/.codex/config.toml`, then the first listed.
 - Before the first real run of each installed version, Claude (web) and Codex are started without an account against a local stand-in that tries what they must not do. Any doubt refuses the backend: the next one answers, and `/health` says `limitsRefused: true`.
 - Small background work: header `X-LLM-Tier: mini` (small Claude model `CLAUDE_MINI_MODEL`, then local; never Codex or Antigravity).
 - Name the caller: header `X-LLM-Client: app/feature`, counted per hour in `/health` (`callersLastHour`) and written in the log.

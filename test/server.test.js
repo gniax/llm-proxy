@@ -98,3 +98,32 @@ test('X-LLM-Tools: web runs only Claude, and never a Claude that does not prove 
   assert.ok(!proxy.calls().some((line) => line.startsWith('codex')));
   assert.strictEqual(await proxy.ask('plain', { headers: { 'x-llm-backend': 'claude' } }), 'claude', 'ordinary Claude is not affected');
 });
+
+test('X-LLM-Tools: web goes to Codex only when the request names it', async (t) => {
+  const proxy = await startProxy(t, { LLM_BACKENDS: 'codex,claude' });
+  const web = { 'x-llm-tools': 'web' };
+  for (const headers of [web, { ...web, 'x-llm-only': 'claude' }]) await proxy.ask('1', { headers });
+  assert.ok(!proxy.calls().some((line) => line.startsWith('codex')), 'as before');
+  assert.strictEqual(await proxy.ask('2', { headers: { ...web, 'x-llm-backend': 'codex', 'x-llm-only': 'codex,claude' } }), 'codex');
+  assert.strictEqual(await proxy.ask('3', { headers: { ...web, 'x-llm-only': 'codex' } }), 'codex');
+  assert.strictEqual(await proxy.ask('4', { headers: { ...web, 'x-llm-only': 'local' } }), undefined);
+  assert.deepStrictEqual((await proxy.health()).backends.map(({ id, web: can }) => [id, can]), [['codex', true], ['claude', false]]);
+});
+
+test('a Codex search that hangs is stopped at its own limit, and the next backend is asked in time', async (t) => {
+  const proxy = await startProxy(t, { LLM_BACKENDS: 'codex,claude', FAKE_CODEX: 'web-hangs', CODEX_WEB_TIMEOUT_MS: '2500' });
+  const began = Date.now();
+  await proxy.ask('1', { headers: { 'x-llm-tools': 'web', 'x-llm-backend': 'codex', 'x-llm-only': 'codex,claude' } });
+  const took = Date.now() - began;
+  assert.ok(took >= 2000 && took < 8000, `${took} ms`);
+  const [codex, claude] = (await proxy.health()).backends;
+  assert.match(codex.lastError.message, /timeout after/);
+  assert.ok(claude.lastError, 'Claude was asked next; the fake one cannot prove its relay');
+});
+
+test('the default limits leave Claude more than its usual two minutes before Noyau stops the call', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'lib', 'backends.js'), 'utf8');
+  const codexShare = Number(/CODEX_WEB_TIMEOUT_MS \|\| (\d+)/.exec(source)[1]);
+  const noyauLimit = 300000;
+  assert.ok(noyauLimit - codexShare >= 150000);
+});
