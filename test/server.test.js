@@ -95,3 +95,18 @@ test('X-LLM-Tools: web runs only Claude, with the web search and page reading to
   assert.strictEqual(await proxy.ask('plain again', { headers: { 'x-llm-backend': 'claude' } }), 'claude');
   assert.match(fs.readFileSync(args, 'utf8').trim().split('\n')[2], /\|--tools\|\|--model\|/);
 });
+
+test('X-LLM-Tools: web without a named backend still runs only Claude; Codex needs its name, and hands over when it cannot prove its limits', async (t) => {
+  const proxy = await startProxy(t, { LLM_BACKENDS: 'codex,claude' });
+  const web = { 'x-llm-tools': 'web' };
+  assert.strictEqual(await proxy.ask('1', { headers: web }), 'claude');
+  assert.strictEqual(await proxy.ask('2', { headers: { ...web, 'x-llm-only': 'claude' } }), 'claude');
+  assert.ok(!proxy.calls().some((line) => line.startsWith('codex')));
+  // The fake Codex lists no models: refused, and never run as an ordinary Codex.
+  assert.strictEqual(await proxy.ask('3', { headers: { ...web, 'x-llm-backend': 'codex', 'x-llm-only': 'codex' } }), undefined);
+  assert.strictEqual(await proxy.ask('4', { headers: { ...web, 'x-llm-backend': 'codex', 'x-llm-only': 'codex,claude' } }), 'claude');
+  for (const n of [5, 6]) await proxy.ask(String(n), { headers: { ...web, 'x-llm-only': 'codex' } });
+  const [codex, claude] = (await proxy.health()).backends;
+  assert.deepStrictEqual([codex.web, claude.web, codex.available], [false, true, true]);
+  assert.strictEqual(await proxy.ask('7'), 'codex', 'ordinary requests keep Codex');
+});
