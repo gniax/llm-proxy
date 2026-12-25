@@ -7,6 +7,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { configuredBackends } = require('./lib/backends');
 const { extractJson, jsonInstruction, wantsJson } = require('./lib/json');
+const { LockError } = require('./lib/lock');
 const { QuotaError } = require('./lib/quota');
 const pkg = require('./package.json');
 
@@ -202,6 +203,8 @@ async function complete(req, body, { signal, caller }) {
         s.exhaustedUntil = err.resetAt;
         s.reason = err.message;
         log(`${backend.id} quota exhausted until ${new Date(err.resetAt).toISOString()}: ${err.message}`);
+      } else if (err instanceof LockError) {
+        log(`${backend.id} ${err.message}`);
       } else if (++s.failures >= FAILURE_THRESHOLD) {
         s.cooldownUntil = Date.now() + FAILURE_COOLDOWN_MS;
         log(`${backend.id} failed ${s.failures}x, cooldown: ${err.message}`);
@@ -265,6 +268,7 @@ function health() {
       return {
         id: b.id,
         model: b.model(),
+        limitsRefused: Boolean(b.refused?.()),
         available: avail.ok,
         unavailableReason: avail.ok ? null : avail.why,
         exhaustedUntil: s.exhaustedUntil > now ? new Date(s.exhaustedUntil).toISOString() : null,
