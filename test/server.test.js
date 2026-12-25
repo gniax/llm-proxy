@@ -71,7 +71,7 @@ test('mini work stays on the small model and never reaches codex', async (t) => 
   assert.strictEqual(await proxy.ask('1', { headers }), 'claude');
   assert.strictEqual(await proxy.ask('2', { headers }), undefined);
   assert.ok(proxy.calls().some((line) => line.endsWith('model haiku')));
-  assert.ok(!proxy.calls().some((line) => line === 'codex start'));
+  assert.ok(!proxy.calls().some((line) => line.startsWith('codex')));
 });
 
 test('a blocked text is refused before any model runs', async (t) => {
@@ -95,7 +95,7 @@ test('X-LLM-Tools: web runs only Claude, and never a Claude that does not prove 
   // The fake Claude answers without asking the relay anything: what a version that ignores it would look like.
   const proxy = await startProxy(t, { LLM_BACKENDS: 'codex,claude' });
   assert.strictEqual(await proxy.ask('search', { headers: { 'x-llm-tools': 'web' } }), undefined);
-  assert.ok(!proxy.calls().some((line) => line === 'codex start'));
+  assert.ok(!proxy.calls().some((line) => line.startsWith('codex')));
   assert.strictEqual(await proxy.ask('plain', { headers: { 'x-llm-backend': 'claude' } }), 'claude', 'ordinary Claude is not affected');
 });
 
@@ -103,7 +103,7 @@ test('X-LLM-Tools: web goes to Codex only when the request names it', async (t) 
   const proxy = await startProxy(t, { LLM_BACKENDS: 'codex,claude' });
   const web = { 'x-llm-tools': 'web' };
   for (const headers of [web, { ...web, 'x-llm-only': 'claude' }]) await proxy.ask('1', { headers });
-  assert.ok(!proxy.calls().some((line) => line === 'codex start'), 'as before');
+  assert.ok(!proxy.calls().some((line) => line.startsWith('codex')), 'as before');
   assert.strictEqual(await proxy.ask('2', { headers: { ...web, 'x-llm-backend': 'codex', 'x-llm-only': 'codex,claude' } }), 'codex');
   assert.strictEqual(await proxy.ask('3', { headers: { ...web, 'x-llm-only': 'codex' } }), 'codex');
   assert.strictEqual(await proxy.ask('4', { headers: { ...web, 'x-llm-only': 'local' } }), undefined);
