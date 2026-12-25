@@ -71,7 +71,7 @@ test('mini work stays on the small model and never reaches codex', async (t) => 
   assert.strictEqual(await proxy.ask('1', { headers }), 'claude');
   assert.strictEqual(await proxy.ask('2', { headers }), undefined);
   assert.ok(proxy.calls().some((line) => line.endsWith('model haiku')));
-  assert.ok(!proxy.calls().some((line) => line.startsWith('codex')));
+  assert.ok(!proxy.calls().some((line) => line === 'codex start'));
 });
 
 test('a blocked text is refused before any model runs', async (t) => {
@@ -86,7 +86,7 @@ test('Codex that cannot prove its limits is skipped, never run as an ordinary Co
     const proxy = await startProxy(t, { LLM_BACKENDS: 'codex,claude', FAKE_CODEX });
     assert.strictEqual(await proxy.ask('1'), 'claude', FAKE_CODEX);
     assert.strictEqual(await proxy.ask('2', { headers: { 'x-llm-only': 'codex' } }), undefined);
-    assert.ok(!proxy.calls().some((line) => line.startsWith('codex')));
+    assert.ok(!proxy.calls().some((line) => line === 'codex start'));
     assert.deepStrictEqual((await proxy.health()).backends.map(({ id, limitsRefused }) => [id, limitsRefused]), [['codex', true], ['claude', false]]);
   }
 });
@@ -95,7 +95,7 @@ test('X-LLM-Tools: web runs only Claude, and never a Claude that does not prove 
   // The fake Claude answers without asking the relay anything: what a version that ignores it would look like.
   const proxy = await startProxy(t, { LLM_BACKENDS: 'codex,claude' });
   assert.strictEqual(await proxy.ask('search', { headers: { 'x-llm-tools': 'web' } }), undefined);
-  assert.ok(!proxy.calls().some((line) => line.startsWith('codex')));
+  assert.ok(!proxy.calls().some((line) => line === 'codex start'));
   assert.strictEqual(await proxy.ask('plain', { headers: { 'x-llm-backend': 'claude' } }), 'claude', 'ordinary Claude is not affected');
 });
 
@@ -103,11 +103,28 @@ test('X-LLM-Tools: web goes to Codex only when the request names it', async (t) 
   const proxy = await startProxy(t, { LLM_BACKENDS: 'codex,claude' });
   const web = { 'x-llm-tools': 'web' };
   for (const headers of [web, { ...web, 'x-llm-only': 'claude' }]) await proxy.ask('1', { headers });
-  assert.ok(!proxy.calls().some((line) => line.startsWith('codex')), 'as before');
+  assert.ok(!proxy.calls().some((line) => line === 'codex start'), 'as before');
   assert.strictEqual(await proxy.ask('2', { headers: { ...web, 'x-llm-backend': 'codex', 'x-llm-only': 'codex,claude' } }), 'codex');
   assert.strictEqual(await proxy.ask('3', { headers: { ...web, 'x-llm-only': 'codex' } }), 'codex');
   assert.strictEqual(await proxy.ask('4', { headers: { ...web, 'x-llm-only': 'local' } }), undefined);
   assert.deepStrictEqual((await proxy.health()).backends.map(({ id, web: can }) => [id, can]), [['codex', true], ['claude', false]]);
+});
+
+test('one failed check does not remove Codex until a restart: later /health offers it again, and the next call checks before any real run', async (t) => {
+  for (const [FAKE_CODEX, answers] of [['mute-once', 'codex'], ['mute', undefined]]) {
+    const proxy = await startProxy(t, { LLM_BACKENDS: 'codex', FAKE_CODEX, LIMITS_RETRY_MS: '1500' });
+    const search = () => proxy.ask('1', { headers: { 'x-llm-tools': 'web', 'x-llm-backend': 'codex', 'x-llm-only': 'codex' } });
+    const offered = async () => (await proxy.health()).backends[0].web;
+    assert.strictEqual(await search(), undefined);
+    assert.strictEqual(await offered(), false);
+    assert.strictEqual(await search(), undefined);
+    assert.deepStrictEqual(proxy.calls(), ['codex checked'], 'the refusal is kept');
+    await new Promise((resolve) => { setTimeout(resolve, 1600); });
+    assert.strictEqual(await offered(), true);
+    assert.strictEqual(await search(), answers);
+    assert.deepStrictEqual(proxy.calls(), ['codex checked', 'codex checked', ...(answers ? ['codex start', 'codex end'] : [])]);
+    assert.strictEqual(await offered(), Boolean(answers));
+  }
 });
 
 test('a Codex search that hangs is stopped at its own limit, and the next backend is asked in time', async (t) => {
