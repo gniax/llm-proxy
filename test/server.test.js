@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 
@@ -17,8 +18,9 @@ async function startProxy(t, env = {}) {
     return file;
   };
   const claude = bin('claude', `echo "model $(echo "$*" | grep -o 'model [a-z]*')" >> "${calls}"\necho '{"result":"from claude"}'`);
-  const codex = bin('codex', `while [ "$1" != "-o" ]; do shift; done\nprintf 'from codex' > "$2"`);
-  const port = 20000 + Math.floor(Math.random() * 20000);
+  const codex = path.join(dir, 'codex');
+  fs.writeFileSync(codex, `#!/bin/sh\nCALLS="${calls}" FAKE_CODEX="${env.FAKE_CODEX || ''}" exec "${process.execPath}" "${path.join(__dirname, 'fake-codex.js')}" "$@"\n`, { mode: 0o755 });
+  const port = await new Promise((resolve) => { const free = net.createServer().listen(0, '127.0.0.1', () => { const { port: found } = free.address(); free.close(() => resolve(found)); }); });
   const proc = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
     env: { PATH: process.env.PATH, HOME: dir, PORT: String(port), HOST: '127.0.0.1', LLM_BACKENDS: 'claude,codex', CLAUDE_BIN: claude, CODEX_BIN: codex, MAX_CONCURRENCY: '1', ...env },
     stdio: ['ignore', 'pipe', 'inherit'],
@@ -79,19 +81,20 @@ test('a blocked text is refused before any model runs', async (t) => {
   assert.strictEqual(await proxy.ask('hello'), 'claude');
 });
 
-test('X-LLM-Tools: web runs only Claude, with the web search and page reading tools and nothing else', async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'llm-proxy-web-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const args = path.join(dir, 'args.log');
-  const claude = path.join(dir, 'claude');
-  fs.writeFileSync(claude, `#!/bin/sh\ninput=$(cat)\nprintf '%s|' "$@" >> "${args}"\necho >> "${args}"\ncase "$input" in *"chercher sur le web"*) echo web-prompt >> "${args}";; esac\necho '{"result":"from claude"}'\n`, { mode: 0o755 });
-  const proxy = await startProxy(t, { CLAUDE_BIN: claude, LLM_BACKENDS: 'codex,claude' });
-  assert.strictEqual(await proxy.ask('plain'), 'codex');
-  assert.strictEqual(await proxy.ask('search', { headers: { 'x-llm-tools': 'web' } }), 'claude');
-  const lines = fs.readFileSync(args, 'utf8').trim().split('\n');
-  assert.match(lines[0], /\|--tools\|WebSearch,WebFetch\|--allowedTools\|WebSearch,WebFetch\|/);
-  assert.strictEqual(lines[1], 'web-prompt');
-  assert.strictEqual(lines.length, 2);
-  assert.strictEqual(await proxy.ask('plain again', { headers: { 'x-llm-backend': 'claude' } }), 'claude');
-  assert.match(fs.readFileSync(args, 'utf8').trim().split('\n')[2], /\|--tools\|\|--model\|/);
+test('Codex that cannot prove its limits is skipped, never run as an ordinary Codex, and /health says so', async (t) => {
+  for (const FAKE_CODEX of ['no-catalog', 'ignores-catalog', 'mute']) {
+    const proxy = await startProxy(t, { LLM_BACKENDS: 'codex,claude', FAKE_CODEX });
+    assert.strictEqual(await proxy.ask('1'), 'claude', FAKE_CODEX);
+    assert.strictEqual(await proxy.ask('2', { headers: { 'x-llm-only': 'codex' } }), undefined);
+    assert.ok(!proxy.calls().some((line) => line.startsWith('codex')));
+    assert.deepStrictEqual((await proxy.health()).backends.map(({ id, limitsRefused }) => [id, limitsRefused]), [['codex', true], ['claude', false]]);
+  }
+});
+
+test('X-LLM-Tools: web runs only Claude, and never a Claude that does not prove it goes through the relay', async (t) => {
+  // The fake Claude answers without asking the relay anything: what a version that ignores it would look like.
+  const proxy = await startProxy(t, { LLM_BACKENDS: 'codex,claude' });
+  assert.strictEqual(await proxy.ask('search', { headers: { 'x-llm-tools': 'web' } }), undefined);
+  assert.ok(!proxy.calls().some((line) => line.startsWith('codex')));
+  assert.strictEqual(await proxy.ask('plain', { headers: { 'x-llm-backend': 'claude' } }), 'claude', 'ordinary Claude is not affected');
 });
