@@ -50,14 +50,23 @@ test('past its hourly limit a subscription hands over, except when the caller na
   assert.strictEqual(health.backends[0].hourlyLimit, 2);
 });
 
-test('a caller that hangs up stops its run, and its queued requests never start', async (t) => {
+test('a caller that hangs up stops its run, and its queued requests never start', { timeout: 20000 }, async (t) => {
   const proxy = await startProxy(t);
-  const gone = new AbortController();
   const headers = { 'x-llm-client': 'noyau/questions' };
-  const abandoned = [1, 2, 3].map((n) => proxy.ask(`SLOW ${n}`, { headers, signal: gone.signal }).catch(() => 'aborted'));
-  while (!proxy.calls().length) await new Promise((resolve) => setTimeout(resolve, 20));
-  gone.abort();
-  assert.deepStrictEqual(await Promise.all(abandoned), ['aborted', 'aborted', 'aborted']);
+  const abandon = (n) => {
+    const gone = new AbortController();
+    return { hangUp: () => gone.abort(), answer: proxy.ask(`SLOW ${n}`, { headers, signal: gone.signal }).catch(() => 'aborted') };
+  };
+  const until = async (reached) => { while (!reached(await proxy.health())) await new Promise((resolve) => { setTimeout(resolve, 20); }); };
+  const running = abandon(1);
+  await until(() => proxy.calls().length);
+  const waiting = [abandon(2), abandon(3)];
+  await until(({ queued }) => queued === 2);
+  // The queued callers leave first: the place of the running one must not go to a caller whose hang-up the server has not seen yet.
+  waiting.forEach(({ hangUp }) => hangUp());
+  await until(({ queued }) => queued === 0);
+  running.hangUp();
+  assert.deepStrictEqual(await Promise.all([running, ...waiting].map(({ answer }) => answer)), ['aborted', 'aborted', 'aborted']);
   assert.strictEqual(await proxy.ask('next'), 'claude');
   assert.deepStrictEqual(proxy.calls(), ['claude start', 'claude start', 'claude end', 'model model sonnet']);
   const health = await proxy.health();
