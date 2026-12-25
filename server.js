@@ -30,8 +30,9 @@ const HOURLY_LIMITS = parseLimits(process.env.BACKEND_HOURLY_LIMITS || 'claude:1
 
 // Small background work (X-LLM-Tier: mini) never reaches a full-size model: a small Claude model, then the local one.
 const MINI_BACKENDS = ['claude', 'local'];
-// X-LLM-Tools: web: backends that can search the web with read-only tools.
+// X-LLM-Tools: web: backends that search the web with read-only tools. Codex only answers when the request names it.
 const WEB_BACKENDS = ['claude'];
+const NAMED_WEB_BACKENDS = ['claude', 'codex'];
 // Requests holding one of these texts are refused before any model runs ("|" between texts).
 const BLOCKED_TEXTS = String(process.env.BLOCKED_TEXTS || '').split('|').map((x) => x.trim()).filter(Boolean);
 
@@ -132,7 +133,7 @@ function buildPrompt(messages, responseFormat, { web = false } = {}) {
   return parts.join('\n\n');
 }
 
-// X-LLM-Tools: web lets the model search the web and read public pages, nothing else; only Claude offers it here.
+// X-LLM-Tools: web lets the model search the web and read public pages, nothing else.
 function isWeb(req) {
   return String(req.headers['x-llm-tools'] || '').toLowerCase() === 'web';
 }
@@ -150,7 +151,7 @@ function preferredOrder(req, body) {
   const only = String(req.headers['x-llm-only'] || '').toLowerCase().split(',').map((x) => x.trim()).filter(Boolean);
   if (only.length) list = list.filter((b) => only.includes(b.id));
   if (isMini(req)) list = list.filter((b) => MINI_BACKENDS.includes(b.id));
-  if (isWeb(req)) list = list.filter((b) => WEB_BACKENDS.includes(b.id));
+  if (isWeb(req)) list = list.filter((b) => WEB_BACKENDS.includes(b.id) || (NAMED_WEB_BACKENDS.includes(b.id) && (b.id === forced || only.includes(b.id))));
   return list;
 }
 
@@ -268,6 +269,7 @@ function health() {
       return {
         id: b.id,
         model: b.model(),
+        web: Boolean(b.web?.()),
         limitsRefused: Boolean(b.refused?.()),
         available: avail.ok,
         unavailableReason: avail.ok ? null : avail.why,
