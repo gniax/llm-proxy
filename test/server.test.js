@@ -144,3 +144,16 @@ test('the default limits leave Claude more than its usual two minutes before Noy
   const noyauLimit = 300000;
   assert.ok(noyauLimit - codexShare >= 150000);
 });
+
+test('Antigravity that cannot prove its limits is skipped, never run as an ordinary Antigravity, and /health says so', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'llm-proxy-agy-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const runs = path.join(dir, 'runs.log');
+  const bin = path.join(dir, 'agy');
+  fs.writeFileSync(bin, `#!/bin/sh\necho "$*" >> "${runs}"\necho '{"event":"result","result":{"status":"SUCCESS","response":"from antigravity"}}'\n`, { mode: 0o755 });
+  const proxy = await startProxy(t, { LLM_BACKENDS: 'antigravity,claude', AGY_BIN: bin });
+  assert.strictEqual(await proxy.ask('PRIVATE'), 'claude');
+  assert.strictEqual(await proxy.ask('PRIVATE', { headers: { 'x-llm-only': 'antigravity' } }), undefined);
+  assert.doesNotMatch(fs.readFileSync(runs, 'utf8'), /PRIVATE/);
+  assert.deepStrictEqual((await proxy.health()).backends.map(({ id, limitsRefused }) => [id, limitsRefused]), [['antigravity', true], ['claude', false]]);
+});
