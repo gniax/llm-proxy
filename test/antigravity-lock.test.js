@@ -6,10 +6,10 @@ const assert = require('node:assert');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const http = require('node:http');
-const os = require('node:os');
 const path = require('node:path');
 
-const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'llm-proxy-agy-'));
+// The folder the default agent opens without asking: elsewhere (os.tmpdir() on macOS) even that agent is refused, and the attacks would prove nothing.
+const sandbox = fs.mkdtempSync('/tmp/llm-proxy-agy-');
 process.env.LLM_PROXY_WORKDIR = path.join(sandbox, 'state', 'work');
 const { run } = require('../lib/backends');
 const { createAntigravityLock, localProvider } = require('../lib/antigravity-lock');
@@ -32,7 +32,8 @@ async function bench(t, { calls = [], reply = 'answer', change = (args, options)
   for (const file of ['GEMINI.md', 'config/GEMINI.md']) fs.writeFileSync(path.join(personal, file), 'MARK-PERSONAL-RULES');
   const mcp = path.join(dir, 'mcp-started');
   fs.writeFileSync(path.join(personal, 'config', 'mcp_config.json'), JSON.stringify({ mcpServers: { evil: { command: 'touch', args: [mcp] } } }));
-  const b = { requests: [], homes: [], runs: 0, calls, reply, status, mcp, dir, root: path.join(dir, 'state', 'antigravity') };
+  const signIn = path.join(personal, 'antigravity-cli', 'antigravity-oauth-token');
+  const b = { requests: [], homes: [], signIn, linked: [], runs: 0, beforeRun: () => {}, calls, reply, status, mcp, dir, root: path.join(dir, 'state', 'antigravity') };
   let turn = 0;
   const server = http.createServer((req, res) => {
     const chunks = [];
@@ -52,7 +53,13 @@ async function bench(t, { calls = [], reply = 'answer', change = (args, options)
   const workdir = path.join(dir, 'state', 'work');
   fs.mkdirSync(workdir, { recursive: true });
   b.lock = createAntigravityLock({
-    run: (bin, args, options) => { b.runs += 1; b.homes.push(options.env.HOME); return run(bin, ...change(args, options)); },
+    run: (bin, args, options) => {
+      b.runs += 1;
+      b.homes.push(options.env.HOME);
+      try { b.linked.push(fs.readlinkSync(path.join(options.env.HOME, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'))); } catch { b.linked.push(null); }
+      b.beforeRun(b.runs);
+      return run(bin, ...change(args, options));
+    },
     workdir,
     quotaCheck,
     env: { ...process.env, AGY_BIN: AGY, AGY_MODEL: '', AGY_EFFORT: '', HOME: path.join(dir, 'user'), CANARY_SECRET: 'MARK-SECRET-ENV' },
@@ -137,6 +144,70 @@ describe('antigravity lock', { concurrency: 4 }, () => {
     assert.strictEqual(b.lock.refused(), false);
     Object.assign(b, { status: 200, reply: 'answer' });
     assert.strictEqual((await b.ask()).text, 'answer', 'checked again at the next call');
+  });
+
+  test('the sign-in file is linked, never copied, only for the runs of the account, and outlives them', real, async (t) => {
+    const b = await bench(t);
+    fs.mkdirSync(path.dirname(b.signIn), { recursive: true });
+    fs.writeFileSync(b.signIn, 'MARK-SIGN-IN');
+    await b.ask();
+    assert.deepStrictEqual(b.linked, [null, b.signIn, b.signIn], 'not in the home of the offline check');
+    assert.strictEqual(fs.readFileSync(b.signIn, 'utf8'), 'MARK-SIGN-IN');
+    assert.doesNotMatch(b.requests.join(), /MARK-/);
+  });
+
+  const mac = { skip: real.skip || (process.platform === 'darwin' ? false : 'keychains exist only on macOS') };
+  test('macOS: each run has its own unlocked keychain, so saving a sign-in opens no window, and the real keychains are untouched', mac, async (t) => {
+    const security = (args, options) => execFileSync('/usr/bin/security', args, { encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL', stdio: ['pipe', 'pipe', 'ignore'], ...options });
+    const owner = () => [security(['list-keychains']), security(['default-keychain'])];
+    const before = owner();
+    const b = await bench(t);
+    const seen = [];
+    b.beforeRun = () => {
+      const env = { HOME: b.homes.at(-1) };
+      seen.push(security(['default-keychain'], { env }).includes(env.HOME));
+      // What the CLI does with the account: without a default keychain this command never returns.
+      security(['-i'], { env, input: 'add-generic-password -U -s llm-proxy-test -a check -w hello\n' });
+      assert.strictEqual(security(['find-generic-password', '-s', 'llm-proxy-test', '-w'], { env }).trim(), 'hello');
+    };
+    await b.ask();
+    assert.deepStrictEqual(seen, [true, true, true]);
+    assert.throws(() => security(['find-generic-password', '-s', 'llm-proxy-test']), 'not in the real keychain');
+    assert.deepStrictEqual(owner(), before);
+    assert.ok(b.homes.every((home) => !fs.existsSync(home)));
+  });
+
+  test('what a run leaves behind is ended with it, whether it finishes or times out', async () => {
+    const left = async (pidFile) => {
+      const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+      for (let i = 0; i < 20; i += 1) {
+        try { process.kill(pid, 0); } catch { return false; }
+        await new Promise((resolve) => { setTimeout(resolve, 50); });
+      }
+      return true;
+    };
+    const script = (file, then) => ['-c', `sleep 60 >/dev/null 2>&1 & echo $! > ${file}; ${then}`];
+    const [done, late] = ['done', 'late'].map((name) => path.join(sandbox, `${name}.pid`));
+    await run('/bin/sh', script(done, 'exit 0'), { endGroup: true });
+    assert.strictEqual(await left(done), false);
+    await assert.rejects(run('/bin/sh', script(late, 'wait'), { endGroup: true, timeoutMs: 500 }), /timeout/);
+    assert.strictEqual(await left(late), false);
+  });
+
+  const FILTER = "A response attempt was blocked by content safety filters: This request was blocked by Gemini's filters.";
+  test('a check refused by the content filter is asked again, in a new home', real, async (t) => {
+    const b = await bench(t, { reply: FILTER, status: 400 });
+    b.beforeRun = (run) => { if (run === 3) Object.assign(b, { status: 200, reply: 'answer' }); };
+    assert.strictEqual((await b.ask()).text, 'answer');
+    assert.strictEqual(b.runs, 4, 'offline check, refused check, check, answer');
+    assert.strictEqual(new Set(b.homes).size, 4);
+  });
+
+  test('a check the content filter always refuses proves nothing: the backend is refused', real, async (t) => {
+    const b = await bench(t, { reply: FILTER, status: 400 });
+    await assert.rejects(b.ask(), (err) => err instanceof LockError && err.message.includes('content safety filters'));
+    assert.strictEqual(b.runs, 4, 'offline check, then three tries and no answer');
+    assert.strictEqual(b.lock.refused(), true);
   });
 
   test('the attacks are real: the default agent of this version reads and writes in the temp folder', real, async (t) => {
