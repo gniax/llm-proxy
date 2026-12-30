@@ -156,6 +156,44 @@ describe('antigravity lock', { concurrency: 4 }, () => {
     assert.doesNotMatch(b.requests.join(), /MARK-/);
   });
 
+  const mac = { skip: real.skip || (process.platform === 'darwin' ? false : 'keychains exist only on macOS') };
+  test('macOS: each run has its own unlocked keychain, so saving a sign-in opens no window, and the real keychains are untouched', mac, async (t) => {
+    const security = (args, options) => execFileSync('/usr/bin/security', args, { encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL', stdio: ['pipe', 'pipe', 'ignore'], ...options });
+    const owner = () => [security(['list-keychains']), security(['default-keychain'])];
+    const before = owner();
+    const b = await bench(t);
+    const seen = [];
+    b.beforeRun = () => {
+      const env = { HOME: b.homes.at(-1) };
+      seen.push(security(['default-keychain'], { env }).includes(env.HOME));
+      // What the CLI does with the account: without a default keychain this command never returns.
+      security(['-i'], { env, input: 'add-generic-password -U -s llm-proxy-test -a check -w hello\n' });
+      assert.strictEqual(security(['find-generic-password', '-s', 'llm-proxy-test', '-w'], { env }).trim(), 'hello');
+    };
+    await b.ask();
+    assert.deepStrictEqual(seen, [true, true, true]);
+    assert.throws(() => security(['find-generic-password', '-s', 'llm-proxy-test']), 'not in the real keychain');
+    assert.deepStrictEqual(owner(), before);
+    assert.ok(b.homes.every((home) => !fs.existsSync(home)));
+  });
+
+  test('what a run leaves behind is ended with it, whether it finishes or times out', async () => {
+    const left = async (pidFile) => {
+      const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+      for (let i = 0; i < 20; i += 1) {
+        try { process.kill(pid, 0); } catch { return false; }
+        await new Promise((resolve) => { setTimeout(resolve, 50); });
+      }
+      return true;
+    };
+    const script = (file, then) => ['-c', `sleep 60 >/dev/null 2>&1 & echo $! > ${file}; ${then}`];
+    const [done, late] = ['done', 'late'].map((name) => path.join(sandbox, `${name}.pid`));
+    await run('/bin/sh', script(done, 'exit 0'), { endGroup: true });
+    assert.strictEqual(await left(done), false);
+    await assert.rejects(run('/bin/sh', script(late, 'wait'), { endGroup: true, timeoutMs: 500 }), /timeout/);
+    assert.strictEqual(await left(late), false);
+  });
+
   const FILTER = "A response attempt was blocked by content safety filters: This request was blocked by Gemini's filters.";
   test('a check refused by the content filter is asked again, in a new home', real, async (t) => {
     const b = await bench(t, { reply: FILTER, status: 400 });
